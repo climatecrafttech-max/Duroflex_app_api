@@ -2,7 +2,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
-import helmet from 'helmet';
+import * as helmetModule from 'helmet';
 
 dotenv.config({ path: process.env.DOTENV_CONFIG_PATH ?? '.env.local' });
 
@@ -12,6 +12,7 @@ const [{ db, ensureSchema }, { router }] = await Promise.all([
 ]);
 
 const app = express();
+const helmet = helmetModule.default;
 const port = Number(process.env.PORT ?? 3001);
 const allowedOrigins = new Set(
   (process.env.APP_CORS_ORIGINS ?? '')

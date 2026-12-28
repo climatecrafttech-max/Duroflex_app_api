@@ -5,6 +5,22 @@ This service has its own Node project, PostgreSQL database, port, and secrets.
 It does not run inside or share the database used by `qr-web`, which remains
 the manufacturing QR and device identity workbench.
 
+## Database setup
+
+The API uses PostgreSQL through `DATABASE_URL`. For deployment, Neon is
+supported with the existing `pg` driver. In the Neon Console, open **Connect**,
+select the intended branch, database, and role, and keep **Connection pooling**
+enabled. Put the copied pooled connection string in the backend host's secret
+manager as `DATABASE_URL`. The hostname should include `-pooler`, and keep the
+Neon-provided `sslmode` and `channel_binding` query parameters. Do not put this
+credential in the mobile app or commit it to source control.
+
+Neon requires TLS. Current `node-postgres` versions honor the TLS and channel
+binding options in Neon's connection string, so the backend does not add a
+separate `ssl` option. The API initializes its tables and indexes at startup.
+Use a separate Neon branch for development or preview environments when you
+want those environments isolated from production data.
+
 ## Run locally
 
 ```sh
@@ -21,8 +37,14 @@ npm install
 npm run dev
 ```
 
+The checked-in example uses a local Postgres container, so development does not
+need Neon credentials. To run locally against Neon instead, replace only the
+backend's `DATABASE_URL` in `backend/.env.local` with the pooled URL described
+above in this service's `.env.local`. Keep the local container as an optional
+isolated development database.
+
 The API listens on port 3001 and initializes its schema on startup. For the
-Android app over USB, `app/.env.local` should contain
+Android app over USB, `../app/.env.local` should contain
 `EXPO_PUBLIC_API_URL=http://127.0.0.1:3001`; `npm run android` forwards port
 3001 to the phone. Use an HTTPS origin for any deployed app build.
 
