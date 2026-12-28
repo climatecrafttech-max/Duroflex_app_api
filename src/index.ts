@@ -12,7 +12,10 @@ const [{ db, ensureSchema }, { router }] = await Promise.all([
 ]);
 
 const app = express();
-const helmet = helmetModule.default;
+// Helmet's default export is callable at runtime, but some NodeNext builds
+// resolve its declaration as a module namespace. Narrow the known runtime
+// export shape so Vercel and local TypeScript builds agree.
+const helmet = helmetModule.default as unknown as () => express.RequestHandler;
 const port = Number(process.env.PORT ?? 3001);
 const allowedOrigins = new Set(
   (process.env.APP_CORS_ORIGINS ?? '')
