@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: duroflex_app
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: duroflex-local-dev
+    ports:
+      - "5434:5432"
+    volumes:
+      - duroflex-app-data:/var/lib/postgresql
+
+volumes:
+  duroflex-app-data:
