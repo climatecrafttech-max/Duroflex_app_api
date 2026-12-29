@@ -78,6 +78,8 @@ For a self-hosted deployment behind one reverse proxy, set `TRUST_PROXY=true`.
 | `GET` | `/v1/device-health/:deviceId` | Read latest status and up to 100 recorded state events |
 | `POST` | `/v1/shares` | Create a one-time, seven-day invite for owned recliners |
 | `POST` | `/v1/shares/claim` | Claim an invite once and receive its recliner profiles |
+| `GET` | `/privacy` | Public privacy policy for the app and Play listing |
+| `GET` | `/account-deletion` | Public account deletion instructions for users without the app |
 
 Authenticated routes require `Authorization: Bearer <accessToken>`.
 Sign-in and account creation use a six-digit email code. New accounts still
