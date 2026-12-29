@@ -23,7 +23,7 @@ export const loginSchema = z.object({
 export const personalProfileSchema = z.object({
   name: z.string().trim().min(1).max(80),
   gender: z.enum(GENDERS).optional(),
-  age: z.number().int().min(5).max(120).optional(),
+  age: z.number().int().min(0).max(120).optional(),
   heightCm: z.number().int().min(50).max(250).optional(),
   weightKg: z.number().int().min(10).max(300).optional(),
   concerns: z.array(z.enum(CONCERNS)).max(CONCERNS.length),

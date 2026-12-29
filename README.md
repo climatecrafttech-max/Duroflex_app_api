@@ -58,6 +58,7 @@ Android app over USB, `../app/.env.local` should contain
 | `POST` | `/v1/auth/logout` | Revoke the active session |
 | `DELETE` | `/v1/me` | Delete account and linked records |
 | `GET`, `PUT` | `/v1/me/data` | Read or sync personal profile and saved recliners |
+| `GET` | `/v1/me/export` | Export account, profile, recliner and device-health data as JSON |
 | `DELETE` | `/v1/me/recliners/:deviceId` | Remove a recliner from the account |
 | `POST` | `/v1/device-health` | Save an authorized recliner controller status snapshot |
 | `GET` | `/v1/device-health/:deviceId` | Read latest status and up to 100 recorded state events |
@@ -89,6 +90,11 @@ Deleting an account removes its personal profile, saved recliners, sessions,
 and status reports from this database. Household invite profiles created by
 that account are also removed.
 
+The app's registration notice uses consent version `account-data-v2`. The
+account export endpoint is authenticated, returns `Cache-Control: no-store`,
+and includes the account record, separate personal profile record, saved
+recliners, and up to 10,000 health events reported by that account.
+
 ## Current account limitations
 
 Email addresses are not verified and password reset email is not configured.
@@ -97,3 +103,10 @@ email as verified identity or launching password recovery. Deploy behind HTTPS
 and a persistent rate limiter before public rollout; the built-in request
 limiter uses process memory. Store `APP_AUTH_SECRET` and database credentials
 in the deployment secret manager, never in the app bundle.
+
+The mobile onboarding accepts ages 0–120, but does not implement verifiable
+parent/guardian consent for users under 18. Do not claim child-consent
+compliance until an age and guardian-consent verification flow is selected and
+implemented. The published temporary privacy/grievance contact is
+`climatecrafttech@gmail.com` and should be replaced when the permanent contact
+is available.

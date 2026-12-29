@@ -18,8 +18,10 @@ router.get('/healthz', async (_request, response) => {
 });
 
 router.post('/v1/auth/register', async (request, response) => {
-  const parsed = emailPasswordSchema.extend({ dataConsent: z.literal('account-data-v1') }).safeParse(request.body);
-  if (!parsed.success) return response.status(400).json({ error: 'Use a valid email, a password with at least 12 characters, and accept account data storage.' });
+  // Keep v1 accepted so already released app builds can still register while
+  // new builds record acceptance of the expanded, itemized v2 notice.
+  const parsed = emailPasswordSchema.extend({ dataConsent: z.enum(['account-data-v1', 'account-data-v2']) }).safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: 'Use a valid email, a password with at least 12 characters, and accept the account data notice.' });
   try {
     return response.status(201).set('Cache-Control', 'no-store').json(await registerAccount(parsed.data.email, parsed.data.password, parsed.data.dataConsent));
   } catch (error) {
@@ -88,6 +90,33 @@ router.get('/v1/me/data', requireAccount, async (request, response) => {
     });
   } catch {
     return response.status(503).json({ error: 'Could not load account data.' });
+  }
+});
+
+router.get('/v1/me/export', requireAccount, async (request, response) => {
+  const userId = request.account!.userId;
+  try {
+    const [account, profile, recliners, healthLatest, healthEvents] = await Promise.all([
+      db.query<{ email: string; data_consent_version: string; data_consent_at: Date; created_at: Date }>(
+        `SELECT email, data_consent_version, data_consent_at, created_at FROM app_users WHERE user_id = $1`, [userId]),
+      db.query<{ profile: unknown; updated_at: Date }>(
+        `SELECT profile, updated_at FROM personal_health_profiles WHERE user_id = $1`, [userId]),
+      db.query<{ recliner: unknown; created_at: Date; updated_at: Date }>(
+        `SELECT recliner, created_at, updated_at FROM user_recliners WHERE user_id = $1 ORDER BY created_at`, [userId]),
+      db.query(
+        `SELECT device_id, state, observed_at FROM device_health_latest WHERE reported_by = $1 ORDER BY observed_at DESC`, [userId]),
+      db.query(
+        `SELECT device_id, state, observed_at FROM device_health_events WHERE reported_by = $1 ORDER BY observed_at DESC LIMIT 10000`, [userId]),
+    ]);
+    return response.set('Cache-Control', 'no-store').json({
+      exportedAt: new Date().toISOString(),
+      account: account.rows[0] ?? null,
+      personalProfile: profile.rows[0] ?? null,
+      recliners: recliners.rows,
+      deviceHealth: { latest: healthLatest.rows, events: healthEvents.rows },
+    });
+  } catch {
+    return response.status(503).json({ error: 'Could not export account data.' });
   }
 });
 
