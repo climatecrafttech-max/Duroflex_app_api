@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import * as helmetModule from 'helmet';
+import { analyticsMiddleware } from './analytics.js';
 import { accountDeletionPage, privacyPolicyPage } from './publicPages.js';
 
 dotenv.config({ path: process.env.DOTENV_CONFIG_PATH ?? '.env.local' });
@@ -42,6 +43,7 @@ app.use(cors({
   allowedHeaders: ['Authorization', 'Content-Type'],
 }));
 app.use(express.json({ limit: '256kb', type: 'application/json' }));
+app.use(analyticsMiddleware);
 app.get(['/privacy', '/privacy-policy'], (_request, response) => {
   response.set('Cache-Control', 'public, max-age=300').type('html').send(privacyPolicyPage);
 });
