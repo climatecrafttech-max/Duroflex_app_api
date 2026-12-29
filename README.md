@@ -48,12 +48,19 @@ Android app over USB, `../app/.env.local` should contain
 `EXPO_PUBLIC_API_URL=http://127.0.0.1:3001`; `npm run android` forwards port
 3001 to the phone. Use an HTTPS origin for any deployed app build.
 
+Email codes are sent with Resend. Set `RESEND_API_KEY` and `AUTH_EMAIL_FROM`
+in `backend/.env.local` for local use and in the backend deployment's secret
+settings for production. The sender must be verified with Resend. The API
+stores only keyed hashes of codes, limits each code to five attempts, expires
+codes after ten minutes, and rate-limits requests by email and source IP.
+Never put the Resend key in the mobile app or commit it to source control.
+
 ## API
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/v1/auth/register` | Create an account after accepting account data storage |
-| `POST` | `/v1/auth/login` | Sign in with email and password |
+| `POST` | `/v1/auth/request-otp` | Send a one-time code for sign-in or account creation |
+| `POST` | `/v1/auth/verify-otp` | Verify the code and issue account tokens |
 | `POST` | `/v1/auth/refresh` | Rotate a refresh token and issue a short access token |
 | `POST` | `/v1/auth/logout` | Revoke the active session |
 | `DELETE` | `/v1/me` | Delete account and linked records |
@@ -66,10 +73,13 @@ Android app over USB, `../app/.env.local` should contain
 | `POST` | `/v1/shares/claim` | Claim an invite once and receive its recliner profiles |
 
 Authenticated routes require `Authorization: Bearer <accessToken>`.
-Registration requires a password of at least 12 characters. Passwords use
-Node's scrypt KDF. Access tokens expire after 15 minutes; refresh tokens are
-stored as keyed hashes and rotate on refresh. Failed sign-in attempts are
-limited by email, and auth routes also have an IP-based request limit.
+Sign-in and account creation use a six-digit email code. New accounts still
+require the app's data notice consent before verification. Access tokens
+expire after 15 minutes; refresh tokens are stored as keyed hashes and rotate
+on refresh. Codes expire after ten minutes and are limited to five attempts.
+The schema migration removes the old password hash column and password-attempt
+table. Existing signed-in sessions continue until revoked or expired; users
+on older app builds must update because password endpoints are removed.
 
 ## Stored data boundaries
 
@@ -97,10 +107,8 @@ recliners, and up to 10,000 health events reported by that account.
 
 ## Current account limitations
 
-Email addresses are not verified and password reset email is not configured.
-Both require an email delivery provider. Configure that before relying on
-email as verified identity or launching password recovery. Deploy behind HTTPS
-and a persistent rate limiter before public rollout; the built-in request
+Email OTP requires a verified Resend sender and configured deployment secrets.
+Deploy behind HTTPS and a persistent rate limiter before public rollout; the built-in request
 limiter uses process memory. Store `APP_AUTH_SECRET` and database credentials
 in the deployment secret manager, never in the app bundle.
 

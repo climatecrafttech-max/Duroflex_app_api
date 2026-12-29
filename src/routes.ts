@@ -3,8 +3,8 @@ import { Router } from 'express';
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import { db } from './db.js';
-import { loginAccount, registerAccount, requireAccount, revokeSession, rotateRefreshToken } from './auth.js';
-import { climateStateSchema, emailPasswordSchema, loginSchema, parseRecliners, personalProfileSchema, stateSignature } from './schemas.js';
+import { deleteEmailCodeData, requestEmailCode, requireAccount, revokeSession, rotateRefreshToken, verifyEmailCode } from './auth.js';
+import { climateStateSchema, parseRecliners, personalProfileSchema, requestEmailCodeSchema, stateSignature, verifyEmailCodeSchema } from './schemas.js';
 
 export const router = Router();
 
@@ -17,26 +17,31 @@ router.get('/healthz', async (_request, response) => {
   }
 });
 
-router.post('/v1/auth/register', async (request, response) => {
-  // Keep v1 accepted so already released app builds can still register while
-  // new builds record acceptance of the expanded, itemized v2 notice.
-  const parsed = emailPasswordSchema.extend({ dataConsent: z.enum(['account-data-v1', 'account-data-v2']) }).safeParse(request.body);
-  if (!parsed.success) return response.status(400).json({ error: 'Use a valid email, a password with at least 12 characters, and accept the account data notice.' });
+router.post('/v1/auth/request-otp', async (request, response) => {
+  const parsed = requestEmailCodeSchema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: 'Enter a valid email address.' });
   try {
-    return response.status(201).set('Cache-Control', 'no-store').json(await registerAccount(parsed.data.email, parsed.data.password, parsed.data.dataConsent));
-  } catch (error) {
-    if ((error as { code?: string }).code === '23505') return response.status(409).json({ error: 'An account already uses this email. Sign in instead.' });
-    return response.status(503).json({ error: 'Could not create the account. Check the service connection and try again.' });
+    const result = await requestEmailCode(parsed.data.email, parsed.data.purpose, request.ip ?? 'unknown');
+    if (result.kind === 'rate-limited') return response.status(429).json({ error: 'Too many code requests. Wait a little and try again.' });
+    return response.set('Cache-Control', 'no-store').json({ ok: true, message: 'If this address can continue, a code has been sent.' });
+  } catch {
+    return response.status(503).json({ error: 'Could not send a sign-in code. Try again shortly.' });
   }
 });
 
-router.post('/v1/auth/login', async (request, response) => {
-  const parsed = loginSchema.safeParse(request.body);
-  if (!parsed.success) return response.status(400).json({ error: 'Enter a valid email and password.' });
+router.post('/v1/auth/verify-otp', async (request, response) => {
+  const parsed = verifyEmailCodeSchema.safeParse(request.body);
+  if (!parsed.success) return response.status(400).json({ error: 'Enter the six-digit code sent to your email.' });
   try {
-    const result = await loginAccount(parsed.data.email, parsed.data.password);
-    if (result.kind === 'rate-limited') return response.status(429).json({ error: 'Too many sign-in attempts. Try again in 15 minutes.' });
-    if (result.kind === 'invalid') return response.status(401).json({ error: 'Email or password is incorrect.' });
+    const result = await verifyEmailCode(
+      parsed.data.email,
+      parsed.data.purpose,
+      parsed.data.code,
+      parsed.data.dataConsent,
+    );
+    if (result.kind === 'invalid') return response.status(401).json({ error: 'That code is invalid, expired, or cannot sign in to this account.' });
+    if (result.kind === 'already-exists') return response.status(409).json({ error: 'An account already uses this email. Choose Sign in instead.' });
+    if (result.kind === 'consent-required') return response.status(400).json({ error: 'Accept the account data notice before creating an account.' });
     return response.set('Cache-Control', 'no-store').json(result.tokens);
   } catch {
     return response.status(503).json({ error: 'Could not sign in. Check the service connection and try again.' });
@@ -67,6 +72,7 @@ router.post('/v1/auth/logout', requireAccount, async (request, response) => {
 router.delete('/v1/me', requireAccount, async (request, response) => {
   const client = await db.connect();
   try {
+    await deleteEmailCodeData(request.account!.email);
     await client.query('BEGIN');
     await client.query(`DELETE FROM recliner_share_invites WHERE owner_user_id = $1`, [request.account!.userId]);
     await client.query(`DELETE FROM app_users WHERE user_id = $1`, [request.account!.userId]);

@@ -15,13 +15,13 @@ export function ensureSchema() {
       CREATE TABLE IF NOT EXISTS app_users (
         user_id uuid PRIMARY KEY,
         email text NOT NULL UNIQUE,
-        password_hash text NOT NULL,
         data_consent_version text NOT NULL,
         data_consent_at timestamptz NOT NULL DEFAULT now(),
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now(),
         disabled_at timestamptz
       );
+      ALTER TABLE app_users DROP COLUMN IF EXISTS password_hash;
       CREATE TABLE IF NOT EXISTS app_sessions (
         session_id uuid PRIMARY KEY,
         user_id uuid NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
@@ -31,12 +31,29 @@ export function ensureSchema() {
         revoked_at timestamptz
       );
       CREATE INDEX IF NOT EXISTS app_sessions_user_idx ON app_sessions (user_id);
-      CREATE TABLE IF NOT EXISTS app_auth_attempts (
+      CREATE TABLE IF NOT EXISTS app_email_codes (
         email_hash char(64) NOT NULL,
-        attempted_at timestamptz NOT NULL DEFAULT now()
+        purpose text NOT NULL CHECK (purpose IN ('login', 'register')),
+        code_hash char(64) NOT NULL,
+        attempts integer NOT NULL DEFAULT 0,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        consumed_at timestamptz
       );
-      CREATE INDEX IF NOT EXISTS app_auth_attempts_lookup_idx
-        ON app_auth_attempts (email_hash, attempted_at DESC);
+      CREATE INDEX IF NOT EXISTS app_email_codes_lookup_idx
+        ON app_email_codes (email_hash, purpose, created_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS app_email_codes_one_active_idx
+        ON app_email_codes (email_hash, purpose) WHERE consumed_at IS NULL;
+      CREATE TABLE IF NOT EXISTS app_auth_code_requests (
+        email_hash char(64) NOT NULL,
+        ip_hash char(64) NOT NULL,
+        requested_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS app_auth_code_requests_email_idx
+        ON app_auth_code_requests (email_hash, requested_at DESC);
+      CREATE INDEX IF NOT EXISTS app_auth_code_requests_ip_idx
+        ON app_auth_code_requests (ip_hash, requested_at DESC);
+      DROP TABLE IF EXISTS app_auth_attempts;
       CREATE TABLE IF NOT EXISTS personal_health_profiles (
         user_id uuid PRIMARY KEY REFERENCES app_users(user_id) ON DELETE CASCADE,
         profile jsonb NOT NULL,

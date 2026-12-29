@@ -1,9 +1,8 @@
 import {
   createHmac,
   randomBytes,
+  randomInt,
   randomUUID,
-  scrypt as scryptCallback,
-  scryptSync,
   timingSafeEqual,
 } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
@@ -11,12 +10,10 @@ import { db } from './db.js';
 
 const ACCESS_SECONDS = 15 * 60;
 const REFRESH_DAYS = 30;
-const SCRYPT_N = 16384;
-const SCRYPT_R = 8;
-const SCRYPT_P = 1;
-const SCRYPT_LENGTH = 64;
-const DUMMY_SALT = Buffer.alloc(16);
-const DUMMY_HASH = `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${DUMMY_SALT.toString('base64url')}$${scryptSync('invalid-account', DUMMY_SALT, SCRYPT_LENGTH, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, maxmem: 64 * 1024 * 1024 }).toString('base64url')}`;
+const OTP_SECONDS = 10 * 60;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_EMAIL_LIMIT = 4;
+const OTP_IP_LIMIT = 20;
 
 declare global {
   namespace Express {
@@ -36,35 +33,12 @@ function tokenHash(token: string) {
   return createHmac('sha256', secret()).update(token).digest('hex');
 }
 
-function derive(password: string, salt: Buffer, length: number, n: number, r: number, p: number) {
-  return new Promise<Buffer>((resolve, reject) => {
-    scryptCallback(password, salt, length, { N: n, r, p, maxmem: 64 * 1024 * 1024 }, (error, value) => {
-      if (error) reject(error);
-      else resolve(value as Buffer);
-    });
-  });
-}
-
-export async function hashPassword(password: string) {
-  const salt = randomBytes(16);
-  const value = await derive(password, salt, SCRYPT_LENGTH, SCRYPT_N, SCRYPT_R, SCRYPT_P);
-  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64url')}$${value.toString('base64url')}`;
-}
-
-async function passwordMatches(password: string, encoded = DUMMY_HASH) {
-  const [algorithm, n, r, p, saltText, valueText] = encoded.split('$');
-  if (algorithm !== 'scrypt' || !n || !r || !p || !saltText || !valueText) return false;
-  try {
-    const expected = Buffer.from(valueText, 'base64url');
-    const actual = await derive(password, Buffer.from(saltText, 'base64url'), expected.length, Number(n), Number(r), Number(p));
-    return expected.length === actual.length && timingSafeEqual(expected, actual);
-  } catch {
-    return false;
-  }
-}
-
-type AccountRow = { user_id: string; email: string; password_hash: string };
-export type IssuedTokens = { accessToken: string; accessExpiresAt: string; refreshToken: string; user: { id: string; email: string } };
+export type IssuedTokens = {
+  accessToken: string;
+  accessExpiresAt: string;
+  refreshToken: string;
+  user: { id: string; email: string };
+};
 
 function createAccessToken(userId: string, sessionId: string) {
   const exp = Math.floor(Date.now() / 1000) + ACCESS_SECONDS;
@@ -78,26 +52,113 @@ async function issueTokens(userId: string, email: string, client: { query: typeo
   const refreshToken = randomBytes(32).toString('base64url');
   await client.query(
     `INSERT INTO app_sessions (session_id, user_id, refresh_token_hash, expires_at)
-     VALUES ($1, $2, $3, now() + interval '30 days')`,
+     VALUES ($1, $2, $3, now() + interval '${REFRESH_DAYS} days')`,
     [sessionId, userId, tokenHash(refreshToken)],
   );
   return { ...createAccessToken(userId, sessionId), refreshToken, user: { id: userId, email } } satisfies IssuedTokens;
 }
 
-export async function registerAccount(email: string, password: string, consentVersion: string) {
+export type EmailCodePurpose = 'login' | 'register';
+
+export async function requestEmailCode(email: string, purpose: EmailCodePurpose, ip: string) {
+  const emailHash = tokenHash(`email:${email}`);
+  const ipHash = tokenHash(`ip:${ip || 'unknown'}`);
+  await db.query(`DELETE FROM app_auth_code_requests WHERE requested_at < now() - interval '1 day'`);
+  const limits = await db.query<{ email_count: string; ip_count: string }>(
+    `SELECT
+       count(*) FILTER (WHERE email_hash = $1)::text AS email_count,
+       count(*) FILTER (WHERE ip_hash = $2)::text AS ip_count
+     FROM app_auth_code_requests WHERE requested_at > now() - interval '15 minutes'`,
+    [emailHash, ipHash],
+  );
+  const counts = limits.rows[0];
+  if (Number(counts?.email_count ?? 0) >= OTP_EMAIL_LIMIT || Number(counts?.ip_count ?? 0) >= OTP_IP_LIMIT) {
+    return { kind: 'rate-limited' as const };
+  }
+
+  await db.query(
+    `INSERT INTO app_auth_code_requests (email_hash, ip_hash) VALUES ($1, $2)`,
+    [emailHash, ipHash],
+  );
+  const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
   const client = await db.connect();
   try {
     await client.query('BEGIN');
-    const userId = randomUUID();
-    const passwordHash = await hashPassword(password);
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`${emailHash}:${purpose}`]);
     await client.query(
-      `INSERT INTO app_users (user_id, email, password_hash, data_consent_version)
-       VALUES ($1, $2, $3, $4)`,
-      [userId, email, passwordHash, consentVersion],
+      `UPDATE app_email_codes SET consumed_at = now()
+       WHERE email_hash = $1 AND purpose = $2 AND consumed_at IS NULL`,
+      [emailHash, purpose],
     );
-    const tokens = await issueTokens(userId, email, client);
+    await client.query(
+      `INSERT INTO app_email_codes (email_hash, purpose, code_hash, expires_at)
+       VALUES ($1, $2, $3, now() + interval '${OTP_SECONDS} seconds')`,
+      [emailHash, purpose, tokenHash(`otp:${email}:${purpose}:${code}`)],
+    );
     await client.query('COMMIT');
-    return tokens;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const apiKey = process.env.RESEND_API_KEY;
+  const from = process.env.AUTH_EMAIL_FROM;
+  if (!apiKey || !from) throw new Error('Email code delivery is not configured.');
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [email],
+      subject: 'Your Duroflex sign-in code',
+      text: `Your Duroflex ${purpose === 'register' ? 'account setup' : 'sign-in'} code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`,
+      html: `<div style="font-family:Arial,sans-serif;color:#242628"><p>Your Duroflex ${purpose === 'register' ? 'account setup' : 'sign-in'} code is:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px">${code}</p><p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p></div>`,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error('Email code delivery failed.');
+  return { kind: 'sent' as const };
+}
+
+async function consumeEmailCode(email: string, purpose: EmailCodePurpose, code: string) {
+  const emailHash = tokenHash(`email:${email}`);
+  const suppliedHash = tokenHash(`otp:${email}:${purpose}:${code}`);
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query<{ code_hash: string; attempts: number }>(
+      `SELECT code_hash, attempts FROM app_email_codes
+       WHERE email_hash = $1 AND purpose = $2 AND consumed_at IS NULL AND expires_at > now()
+       ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+      [emailHash, purpose],
+    );
+    const row = result.rows[0];
+    if (!row || row.attempts >= OTP_MAX_ATTEMPTS) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    const expected = Buffer.from(row.code_hash, 'hex');
+    const actual = Buffer.from(suppliedHash, 'hex');
+    const matches = expected.length === actual.length && timingSafeEqual(expected, actual);
+    if (!matches) {
+      await client.query(
+        `UPDATE app_email_codes SET attempts = attempts + 1 WHERE email_hash = $1 AND purpose = $2 AND consumed_at IS NULL`,
+        [emailHash, purpose],
+      );
+      await client.query('COMMIT');
+      return false;
+    }
+    await client.query(
+      `UPDATE app_email_codes SET consumed_at = now() WHERE email_hash = $1 AND purpose = $2 AND consumed_at IS NULL`,
+      [emailHash, purpose],
+    );
+    await client.query('COMMIT');
+    return true;
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -106,29 +167,54 @@ export async function registerAccount(email: string, password: string, consentVe
   }
 }
 
-export async function loginAccount(email: string, password: string) {
-  const emailHash = createHmac('sha256', secret()).update(email).digest('hex');
-  await db.query(`DELETE FROM app_auth_attempts WHERE attempted_at < now() - interval '1 day'`);
-  const attempts = await db.query<{ count: string }>(
-    `SELECT count(*)::text AS count FROM app_auth_attempts WHERE email_hash = $1 AND attempted_at > now() - interval '15 minutes'`,
-    [emailHash],
-  );
-  if (Number(attempts.rows[0]?.count ?? 0) >= 10) return { kind: 'rate-limited' as const };
-
-  const result = await db.query<AccountRow>(
-    `SELECT user_id, email, password_hash FROM app_users WHERE email = $1 AND disabled_at IS NULL`,
-    [email],
-  );
-  const account = result.rows[0];
-  const matches = await passwordMatches(password, account?.password_hash ?? DUMMY_HASH);
-  if (!account || !matches) {
-    await db.query(`INSERT INTO app_auth_attempts (email_hash) VALUES ($1)`, [emailHash]);
-    return { kind: 'invalid' as const };
+export async function verifyEmailCode(
+  email: string,
+  purpose: EmailCodePurpose,
+  code: string,
+  consentVersion?: string,
+) {
+  if (!(await consumeEmailCode(email, purpose, code))) return { kind: 'invalid' as const };
+  if (purpose === 'login') {
+    const result = await db.query<{ user_id: string; email: string }>(
+      `SELECT user_id, email FROM app_users WHERE email = $1 AND disabled_at IS NULL`,
+      [email],
+    );
+    const user = result.rows[0];
+    if (!user) return { kind: 'invalid' as const };
+    const client = await db.connect();
+    try {
+      return { kind: 'ok' as const, tokens: await issueTokens(user.user_id, user.email, client) };
+    } finally {
+      client.release();
+    }
   }
-  await db.query(`DELETE FROM app_auth_attempts WHERE email_hash = $1`, [emailHash]);
+
+  if (!consentVersion) return { kind: 'consent-required' as const };
   const client = await db.connect();
-  try { return { kind: 'ok' as const, tokens: await issueTokens(account.user_id, account.email, client) }; }
-  finally { client.release(); }
+  try {
+    await client.query('BEGIN');
+    const userId = randomUUID();
+    await client.query(
+      `INSERT INTO app_users (user_id, email, data_consent_version)
+       VALUES ($1, $2, $3)`,
+      [userId, email, consentVersion],
+    );
+    const tokens = await issueTokens(userId, email, client);
+    await client.query('COMMIT');
+    return { kind: 'ok' as const, tokens };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if ((error as { code?: string }).code === '23505') return { kind: 'already-exists' as const };
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function deleteEmailCodeData(email: string) {
+  const emailHash = tokenHash(`email:${email}`);
+  await db.query(`DELETE FROM app_email_codes WHERE email_hash = $1`, [emailHash]);
+  await db.query(`DELETE FROM app_auth_code_requests WHERE email_hash = $1`, [emailHash]);
 }
 
 export async function rotateRefreshToken(refreshToken: string) {

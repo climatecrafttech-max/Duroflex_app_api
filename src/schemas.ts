@@ -10,14 +10,21 @@ export type Recliner = {
 const GENDERS = ['Male', 'Female', 'Other', 'Prefer not to say'] as const;
 const CONCERNS = ['Upper back', 'Lower back', 'Neck & shoulders', 'Legs', 'Feet'] as const;
 
-export const emailPasswordSchema = z.object({
-  email: z.string().trim().email().max(254).transform(value => value.toLowerCase()),
-  password: z.string().min(12).max(128),
+export const emailSchema = z.string().trim().email().max(254).transform(value => value.toLowerCase());
+
+export const requestEmailCodeSchema = z.object({
+  email: emailSchema,
+  purpose: z.enum(['login', 'register']),
 });
 
-export const loginSchema = z.object({
-  email: z.string().trim().email().max(254).transform(value => value.toLowerCase()),
-  password: z.string().min(1).max(128),
+export const verifyEmailCodeSchema = z.object({
+  email: emailSchema,
+  purpose: z.enum(['login', 'register']),
+  code: z.string().regex(/^\d{6}$/),
+  dataConsent: z.enum(['account-data-v2']).optional(),
+}).refine(value => value.purpose !== 'register' || !!value.dataConsent, {
+  message: 'Accept the account data notice to create an account.',
+  path: ['dataConsent'],
 });
 
 export const personalProfileSchema = z.object({
