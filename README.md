@@ -54,6 +54,8 @@ settings for production. The sender must be verified with Resend. The API
 stores only keyed hashes of codes, limits each code to five attempts, expires
 codes after ten minutes, and rate-limits requests by email and source IP.
 Never put the Resend key in the mobile app or commit it to source control.
+On Vercel, the API automatically trusts one proxy hop for forwarded client IPs.
+For a self-hosted deployment behind one reverse proxy, set `TRUST_PROXY=true`.
 
 ## API
 

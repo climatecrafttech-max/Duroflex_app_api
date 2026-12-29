@@ -24,7 +24,12 @@ const allowedOrigins = new Set(
     .filter(Boolean),
 );
 
-if (process.env.TRUST_PROXY === 'true') app.set('trust proxy', 1);
+// Vercel forwards the public client IP in X-Forwarded-For/Forwarded. Trust
+// exactly the platform proxy hop there so express-rate-limit can identify
+// callers; self-hosted deployments can opt in when they sit behind one proxy.
+if (process.env.VERCEL_ENV || process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+}
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({
