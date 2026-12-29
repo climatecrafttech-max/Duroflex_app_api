@@ -6,6 +6,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import nodemailer from 'nodemailer';
 import { db } from './db.js';
 
 const ACCESS_SECONDS = 15 * 60;
@@ -103,25 +104,43 @@ export async function requestEmailCode(email: string, purpose: EmailCodePurpose,
     client.release();
   }
 
-  const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.AUTH_EMAIL_FROM;
-  if (!apiKey || !from) throw new Error('Email code delivery is not configured.');
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
+  const host = process.env.SMTP_HOST || 'smtp.gmail.com';
+  const port = Number(process.env.SMTP_PORT || 465);
+  const secure = (process.env.SMTP_SECURE || 'true').toLowerCase() === 'true';
+  const user = process.env.SMTP_USER;
+  const password = process.env.SMTP_APP_PASSWORD?.replace(/\s/g, '');
+  const from = process.env.AUTH_EMAIL_FROM || user;
+  if (!user || !password || !from || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Email code delivery is not configured.');
+  }
+
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass: password },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 10_000,
+  });
+  try {
+    await transporter.sendMail({
       from,
-      to: [email],
+      to: email,
       subject: 'Your Duroflex sign-in code',
       text: `Your Duroflex ${purpose === 'register' ? 'account setup' : 'sign-in'} code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`,
       html: `<div style="font-family:Arial,sans-serif;color:#242628"><p>Your Duroflex ${purpose === 'register' ? 'account setup' : 'sign-in'} code is:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px">${code}</p><p>This code expires in 10 minutes. If you did not request it, you can ignore this email.</p></div>`,
-    }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) throw new Error('Email code delivery failed.');
+    });
+  } catch (error) {
+    const smtpError = error as { code?: string; responseCode?: number };
+    console.error('SMTP OTP delivery failed', {
+      code: smtpError.code,
+      responseCode: smtpError.responseCode,
+    });
+    throw new Error('Email code delivery failed.');
+  } finally {
+    transporter.close();
+  }
   return { kind: 'sent' as const };
 }
 

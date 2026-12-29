@@ -48,12 +48,17 @@ Android app over USB, `../app/.env.local` should contain
 `EXPO_PUBLIC_API_URL=http://127.0.0.1:3001`; `npm run android` forwards port
 3001 to the phone. Use an HTTPS origin for any deployed app build.
 
-Email codes are sent with Resend. Set `RESEND_API_KEY` and `AUTH_EMAIL_FROM`
-in `backend/.env.local` for local use and in the backend deployment's secret
-settings for production. The sender must be verified with Resend. The API
-stores only keyed hashes of codes, limits each code to five attempts, expires
-codes after ten minutes, and rate-limits requests by email and source IP.
-Never put the Resend key in the mobile app or commit it to source control.
+Email codes are sent through Gmail SMTP. In `backend/.env.local` and the
+backend deployment's secret settings, set `SMTP_HOST=smtp.gmail.com`,
+`SMTP_PORT=465`, `SMTP_SECURE=true`, `SMTP_USER` to the Gmail address, and
+`SMTP_APP_PASSWORD` to a Google App Password. Set `AUTH_EMAIL_FROM` to that
+same Gmail address (optionally formatted as `Duroflex <address@gmail.com>`).
+Use a Google App Password rather than your regular Google password; Google
+requires 2-Step Verification to create one. Port 587 can also be used with
+`SMTP_SECURE=false` for STARTTLS. Never put SMTP credentials in the mobile app
+or commit them to source control. The API stores only keyed hashes of codes,
+limits each code to five attempts, expires codes after ten minutes, and
+rate-limits requests by email and source IP.
 On Vercel, the API automatically trusts one proxy hop for forwarded client IPs.
 For a self-hosted deployment behind one reverse proxy, set `TRUST_PROXY=true`.
 
@@ -109,7 +114,7 @@ recliners, and up to 10,000 health events reported by that account.
 
 ## Current account limitations
 
-Email OTP requires a verified Resend sender and configured deployment secrets.
+Email OTP requires configured Gmail SMTP credentials in the deployment secrets.
 Deploy behind HTTPS and a persistent rate limiter before public rollout; the built-in request
 limiter uses process memory. Store `APP_AUTH_SECRET` and database credentials
 in the deployment secret manager, never in the app bundle.
