@@ -81,6 +81,16 @@ export async function requestEmailCode(email: string, purpose: EmailCodePurpose,
     `INSERT INTO app_auth_code_requests (email_hash, ip_hash) VALUES ($1, $2)`,
     [emailHash, ipHash],
   );
+  if (purpose === 'login') {
+    const existing = await db.query(
+      `SELECT 1 FROM app_users WHERE email = $1 AND disabled_at IS NULL`,
+      [email],
+    );
+    if (!existing.rows[0]) return { kind: 'not-found' as const };
+  } else {
+    const existing = await db.query(`SELECT 1 FROM app_users WHERE email = $1`, [email]);
+    if (existing.rows[0]) return { kind: 'already-exists' as const };
+  }
   const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
   const client = await db.connect();
   try {

@@ -23,7 +23,9 @@ router.post('/v1/auth/request-otp', async (request, response) => {
   try {
     const result = await requestEmailCode(parsed.data.email, parsed.data.purpose, request.ip ?? 'unknown');
     if (result.kind === 'rate-limited') return response.status(429).json({ error: 'Too many code requests. Wait a little and try again.' });
-    return response.set('Cache-Control', 'no-store').json({ ok: true, message: 'If this address can continue, a code has been sent.' });
+    if (result.kind === 'not-found') return response.status(404).json({ error: 'No account uses this email. Choose Create account instead.' });
+    if (result.kind === 'already-exists') return response.status(409).json({ error: 'An account already uses this email. Choose Sign in instead.' });
+    return response.set('Cache-Control', 'no-store').json({ ok: true, message: 'A sign-in code has been sent to your email.' });
   } catch {
     return response.status(503).json({ error: 'Could not send a sign-in code. Try again shortly.' });
   }
